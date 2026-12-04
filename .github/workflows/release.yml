@@ -195,6 +195,8 @@ jobs:
             '#define __has_include_next(header) 0' '#endif' \
             > "$RUNNER_TEMP/espeak-msvc.h"
           echo "CL=/FI\"$(cygpath -m "$RUNNER_TEMP/espeak-msvc.h")\"" >> "$GITHUB_ENV"
+          # CL contains MSVC switches, not POSIX paths for Git Bash to rewrite.
+          echo "MSYS2_ENV_CONV_EXCL=CL" >> "$GITHUB_ENV"
 
       - name: Build
         shell: bash
