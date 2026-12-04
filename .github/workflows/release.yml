@@ -185,6 +185,17 @@ jobs:
           toolchain: ${{ matrix.target == 'x86_64-pc-windows-msvc' && '1.99.0' || 'stable' }}
           targets: ${{ matrix.target }}
 
+      - name: Support eSpeak headers on MSVC
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # eSpeak's vendored headers need upstream 021e465 on MSVC 14.52.
+          printf '%s\n' '#ifndef __has_include_next' \
+            '#define __has_include_next(header) 0' '#endif' \
+            > "$RUNNER_TEMP/espeak-msvc.h"
+          echo "CL=/FI\"$(cygpath -m "$RUNNER_TEMP/espeak-msvc.h")\"" >> "$GITHUB_ENV"
+
       - name: Build
         shell: bash
         run: |
