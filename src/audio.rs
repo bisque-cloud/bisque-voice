@@ -15,12 +15,16 @@
 use std::io::Write;
 
 use anyhow::{anyhow, Result};
-use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, MonoPcm, Quality};
+use mp3lame_encoder::{Bitrate, Builder, FlushGap, MonoPcm, Quality};
 
 pub const SAMPLE_RATE: u32 = 24_000;
 /// Speech at 24 kHz mono. Matches what the create worker stores for cloud
 /// narration, so a locally-narrated presentation is byte-comparable.
 const MP3_BITRATE: Bitrate = Bitrate::Kbps128;
+/// MPEG-2 Layer III at 24 kHz and 128 kbps: 576 samples in a 384-byte frame,
+/// with no padding slot because 72 × 128000 / 24000 is whole.
+const MP3_FRAME_SAMPLES: usize = 576;
+const MP3_FRAME_BYTES: usize = 384;
 
 /// Which container `--out` asked for, decided by its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,8 +124,14 @@ pub fn encode_mp3(samples: &[f32]) -> Result<Vec<u8>> {
     // SAFETY: LAME reports how many bytes it wrote into the spare capacity.
     unsafe { out.set_len(out.len() + written) };
 
+    // `lame_encode_flush`, never `_nogap`: the no-gap flush writes only the
+    // frames already encoded and leaves LAME's buffered PCM behind, about
+    // 40 ms at 24 kHz (lame.h, `lame_get_size_mp3buffer`). That is the end of
+    // the last word, and a Qwen3 take ends on the word with no silence after
+    // it, so every one was published with its last syllable cut. Gapless
+    // concatenation is all `_nogap` buys, and each slide is its own file.
     let written = encoder
-        .flush::<FlushNoGap>(out.spare_capacity_mut())
+        .flush::<FlushGap>(out.spare_capacity_mut())
         .map_err(|e| anyhow!("LAME flush: {e}"))?;
     unsafe { out.set_len(out.len() + written) };
 
@@ -130,6 +140,20 @@ pub fn encode_mp3(samples: &[f32]) -> Result<Vec<u8>> {
 
 pub fn duration_ms(samples: &[f32]) -> f64 {
     samples.len() as f64 / SAMPLE_RATE as f64 * 1000.0
+}
+
+/// How long the encoded file plays. An MP3 decodes to whole frames, which
+/// hold LAME's delay before the first sample and padding after the last, so
+/// it runs about 60 ms past the samples. Publishing that length keeps the
+/// chapter starts summed from it on the joined Listen stream.
+pub fn encoded_duration_ms(samples: &[f32], encoded: &[u8], format: Format) -> f64 {
+    match format {
+        Format::Wav => duration_ms(samples),
+        Format::Mp3 => {
+            let frames = encoded.len() / MP3_FRAME_BYTES;
+            (frames * MP3_FRAME_SAMPLES) as f64 / SAMPLE_RATE as f64 * 1000.0
+        }
+    }
 }
 
 // ─── reference-recording hygiene ─────────────────────────────────────
@@ -491,6 +515,50 @@ mod tests {
             mp3.len(),
             wav.len()
         );
+    }
+
+    /// LAME's encoder delay (576) plus the decoder's (529): a decoder plays
+    /// this much before the first input sample, so a file holding the whole
+    /// input decodes to at least input + this.
+    const LAME_TOTAL_DELAY: usize = 1105;
+
+    fn mp3_frames(mp3: &[u8]) -> usize {
+        assert_eq!(mp3.len() % MP3_FRAME_BYTES, 0, "not whole frames");
+        for frame in mp3.chunks(MP3_FRAME_BYTES) {
+            assert_eq!(frame[0], 0xFF, "no MPEG frame sync");
+            assert_eq!(frame[1] & 0xE0, 0xE0, "no MPEG frame sync");
+        }
+        mp3.len() / MP3_FRAME_BYTES
+    }
+
+    #[test]
+    fn mp3_keeps_the_last_samples() {
+        // A take that ends at full voice, as a Qwen3 take does. The no-gap
+        // flush dropped the encoder's buffered tail, two frames short here.
+        for len in [101_760, 136_320, 24_000, 1_000] {
+            let samples: Vec<f32> = (0..len)
+                .map(|i| (i as f32 / 24_000.0 * 220.0 * std::f32::consts::TAU).sin() * 0.5)
+                .collect();
+            let mp3 = encode_mp3(&samples).unwrap();
+            let decoded = mp3_frames(&mp3) * MP3_FRAME_SAMPLES;
+            assert!(
+                decoded >= len + LAME_TOTAL_DELAY,
+                "{len} samples encoded to {decoded}, short of {}",
+                len + LAME_TOTAL_DELAY
+            );
+            assert_eq!(
+                encoded_duration_ms(&samples, &mp3, Format::Mp3),
+                decoded as f64 / 24.0,
+                "the reported length must be what the file plays"
+            );
+        }
+    }
+
+    #[test]
+    fn wav_reports_its_sample_length() {
+        let samples = vec![0.1; 24_000];
+        let wav = encode_wav(&samples);
+        assert_eq!(encoded_duration_ms(&samples, &wav, Format::Wav), 1000.0);
     }
 
     #[test]
