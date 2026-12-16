@@ -892,7 +892,7 @@ fn run() -> Result<()> {
 
     let output = Output {
         words: reconciled.words,
-        duration_ms: audio::duration_ms(&samples).round() as u64,
+        duration_ms: audio::encoded_duration_ms(&samples, &encoded, format).round() as u64,
         exact: reconciled.exact,
         content_type: format.content_type().to_string(),
         size: encoded.len(),
