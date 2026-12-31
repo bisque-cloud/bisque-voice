@@ -53,6 +53,10 @@ Intel Macs, so the Intel build leaves them out. On that build, `engines` and
 `aligners` still list them with the reason, and `install kokoro` refuses with
 the same sentence. 32-bit Windows is not supported.
 
+The Linux builds need glibc 2.39 or later, so the oldest Ubuntu they run on is
+24.04 and the oldest Debian is 13. `ldd --version` prints yours. The x86_64
+builds of 0.1.44 and 0.1.45 need glibc 2.43 and do not start on either.
+
 On Windows, keep `bisque-voice.exe` beside `DirectML.dll`; it does not start
 without it.
 
