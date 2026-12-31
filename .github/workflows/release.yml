@@ -132,7 +132,7 @@ jobs:
             # inherits the runner's own macOS version.
             macosx_deployment_target: "13.0"
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
             apple: false
             kokoro: true
             cargo_flags: ""
@@ -266,6 +266,21 @@ jobs:
             export MACOSX_DEPLOYMENT_TARGET="${{ matrix.macosx_deployment_target }}"
           fi
           cargo test --release --target ${{ matrix.target }} ${{ matrix.cargo_flags }}
+
+      # A Linux binary needs at least the glibc symbols of the machine it was
+      # linked on, so a newer runner image quietly drops older systems. 2.39 is
+      # Ubuntu 24.04's, the oldest Linux INSTALL.md promises.
+      - name: Check the oldest glibc it runs on
+        if: contains(matrix.target, 'linux')
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAX=2.39
+          NEEDS="$(readelf --version-info "target/${{ matrix.target }}/release/bisque-voice" \
+            | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -uV | tail -1)"
+          echo "needs glibc $NEEDS; the limit is $MAX"
+          [ "$(printf '%s\n' "$NEEDS" "$MAX" | sort -V | tail -1)" = "$MAX" ] \
+            || { echo "::error::this binary needs glibc $NEEDS, newer than the $MAX in Ubuntu 24.04"; exit 1; }
 
       # Proves the binary starts on a clean runner, that ONNX Runtime resolved,
       # and that every checksum really is compiled in.
